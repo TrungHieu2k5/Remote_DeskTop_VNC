@@ -24,8 +24,7 @@ public class FileTransferHandler extends TransferHandler {
 
         try {
             java.awt.datatransfer.Transferable transferable = support.getTransferable();
-            java.util.List<File> files = (List<File>) transferable.getTransferData(
-                    DataFlavor.javaFileListFlavor);
+            java.util.List<File> files = (List<File>) transferable.getTransferData(DataFlavor.javaFileListFlavor);
 
             if (!files.isEmpty()) {
                 client.sendFile(files.get(0));

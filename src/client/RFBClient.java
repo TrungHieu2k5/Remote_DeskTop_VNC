@@ -1,18 +1,18 @@
 package client;
 
+import utils.ClipboardManager;
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
+import javax.imageio.ImageIO;
 import javax.swing.*;
+import javax.swing.Timer;
 import javax.swing.border.TitledBorder;
 import java.awt.*;
 import java.awt.event.*;
 import java.awt.image.BufferedImage;
-import java.awt.image.DataBufferInt;
 import java.awt.image.VolatileImage;
 import java.io.*;
 import java.net.Socket;
-import java.time.LocalTime;
-import java.time.format.DateTimeFormatter;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
@@ -24,11 +24,17 @@ public class RFBClient extends JFrame {
     VolatileImage volatileImage;
     ClientCanvas canvas;
 
+    private ClipboardManager clipboardManager;
+    private javax.swing.Timer clipboardSyncTimer;
+
     private JTextField serverField, portField;
     private JButton connectButton, disconnectButton, sendFileButton;
     private JLabel statusLabel, fpsLabel, latencyLabel, zoomLabel, transferLabel;
     JComboBox<String> viewModeComboBox;
     JSlider zoomSlider;
+
+    private JCheckBox syncClipboardCheckBox;
+    private JCheckBox lockServerInputCheckBox;
 
     private JTextArea chatArea;
     private JTextField chatInput;
@@ -45,12 +51,6 @@ public class RFBClient extends JFrame {
     final ConcurrentLinkedQueue<InputCommand> inputQueue = new ConcurrentLinkedQueue<>();
     private final AtomicBoolean inputThreadRunning = new AtomicBoolean(false);
 
-    private int[] pixels;
-
-    private BufferedImage[] buffers = new BufferedImage[3];
-    private int[][] bufferPixels = new int[3][];
-    private final AtomicInteger writeBuffer = new AtomicInteger(0);
-    private final AtomicInteger readBuffer = new AtomicInteger(0);
     volatile boolean frameReady = false;
 
     private static final String VIEW_FIT_WINDOW = "Fit Window";
@@ -61,19 +61,18 @@ public class RFBClient extends JFrame {
     double zoomLevel = 1.0;
     private double fitZoomLevel = 1.0;
 
-    private Timer renderTimer;
+    private javax.swing.Timer renderTimer;
     private final AtomicBoolean rendering = new AtomicBoolean(false);
     final AtomicBoolean fileTransferInProgress = new AtomicBoolean(false);
 
-    private String savedPassword = null;
-
     public RFBClient() {
+        clipboardManager = new ClipboardManager();
         initializeUI();
         startContinuousRendering();
     }
 
     private void startContinuousRendering() {
-        renderTimer = new Timer(8, e -> {
+        renderTimer = new javax.swing.Timer(15, e -> {
             if (frameReady && !rendering.getAndSet(true)) {
                 canvas.paintImmediately(0, 0, canvas.getWidth(), canvas.getHeight());
                 rendering.set(false);
@@ -83,29 +82,24 @@ public class RFBClient extends JFrame {
     }
 
     private void initializeUI() {
-        setTitle("RFB Client - Ultra Smooth + File Transfer + Chat + Auth");
+        setTitle("RFB Client - High Performance JPEG");
         setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         setLayout(new BorderLayout(5, 5));
 
-        GraphicsEnvironment ge = GraphicsEnvironment.getLocalGraphicsEnvironment();
-        GraphicsDevice gd = ge.getDefaultScreenDevice();
-        DisplayMode dm = gd.getDisplayMode();
-        int screenWidth = dm.getWidth();
-        int screenHeight = dm.getHeight();
+        Dimension dm = Toolkit.getDefaultToolkit().getScreenSize();
+        int screenWidth = dm.width;
+        int screenHeight = dm.height;
 
         JPanel topMainPanel = new JPanel();
         topMainPanel.setLayout(new BoxLayout(topMainPanel, BoxLayout.Y_AXIS));
         topMainPanel.setBackground(new Color(245, 245, 245));
         topMainPanel.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
 
-        // HÀNG 1: Connection + File Transfer
+        // HÀNG 1: Connection
         JPanel row1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
-        row1.setBackground(new Color(245, 245, 245));
-
         row1.add(new JLabel("Server:"));
         serverField = new JTextField("localhost", 12);
         row1.add(serverField);
-
         row1.add(new JLabel("Port:"));
         portField = new JTextField("5900", 5);
         row1.add(portField);
@@ -119,54 +113,32 @@ public class RFBClient extends JFrame {
         disconnectButton.addActionListener(e -> disconnect());
         row1.add(disconnectButton);
 
-        JSeparator sep1 = new JSeparator(SwingConstants.VERTICAL);
-        sep1.setPreferredSize(new Dimension(2, 28));
-        row1.add(sep1);
-
         sendFileButton = createStyledButton("📤 SEND FILE", new Color(33, 150, 243));
-        sendFileButton.setPreferredSize(new Dimension(130, 30));
         sendFileButton.setEnabled(false);
         sendFileButton.addActionListener(e -> selectAndSendFile());
         row1.add(sendFileButton);
-
-        JSeparator sep2 = new JSeparator(SwingConstants.VERTICAL);
-        sep2.setPreferredSize(new Dimension(2, 28));
-        row1.add(sep2);
 
         statusLabel = new JLabel("⚫ OFFLINE");
         statusLabel.setForeground(Color.RED);
         statusLabel.setFont(new Font("Arial", Font.BOLD, 11));
         row1.add(statusLabel);
-
         fpsLabel = new JLabel("FPS: 0");
-        fpsLabel.setFont(new Font("Monospaced", Font.PLAIN, 11));
         row1.add(fpsLabel);
-
         latencyLabel = new JLabel("Latency: 0ms");
-        latencyLabel.setFont(new Font("Monospaced", Font.PLAIN, 11));
         row1.add(latencyLabel);
-
         transferLabel = new JLabel("");
-        transferLabel.setFont(new Font("Arial", Font.BOLD, 11));
-        transferLabel.setForeground(new Color(255, 87, 34));
+        transferLabel.setForeground(new Color(255, 140, 0));
         row1.add(transferLabel);
 
         // HÀNG 2: View Controls
         JPanel row2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
-        row2.setBackground(new Color(245, 245, 245));
-
         row2.add(new JLabel("View:"));
-        viewModeComboBox = new JComboBox<>(new String[]{
-                VIEW_FIT_WINDOW, VIEW_ACTUAL_SIZE, VIEW_CUSTOM_ZOOM
-        });
+        viewModeComboBox = new JComboBox<>(new String[]{VIEW_FIT_WINDOW, VIEW_ACTUAL_SIZE, VIEW_CUSTOM_ZOOM});
         viewModeComboBox.addActionListener(e -> updateViewMode());
         row2.add(viewModeComboBox);
 
         row2.add(new JLabel("Zoom:"));
         zoomSlider = new JSlider(25, 200, 100);
-        zoomSlider.setPreferredSize(new Dimension(180, 30));
-        zoomSlider.setMajorTickSpacing(25);
-        zoomSlider.setPaintTicks(true);
         zoomSlider.setEnabled(false);
         zoomSlider.addChangeListener(e -> {
             if (!zoomSlider.getValueIsAdjusting()) {
@@ -175,135 +147,153 @@ public class RFBClient extends JFrame {
             }
         });
         row2.add(zoomSlider);
-
         zoomLabel = new JLabel("100%");
-        zoomLabel.setFont(new Font("Arial", Font.BOLD, 12));
         row2.add(zoomLabel);
+
+        syncClipboardCheckBox = new JCheckBox("📋 Sync Clipboard", false);
+        syncClipboardCheckBox.setEnabled(false);
+        syncClipboardCheckBox.addActionListener(e -> toggleClipboardSync());
+        row2.add(syncClipboardCheckBox);
+
+        lockServerInputCheckBox = new JCheckBox("🔒 Lock Server Input", false);
+        lockServerInputCheckBox.setEnabled(false);
+        lockServerInputCheckBox.setToolTipText("Khóa chuột và phím tại máy server");
+        lockServerInputCheckBox.addActionListener(e -> toggleServerInputLock());
+        row2.add(lockServerInputCheckBox);
 
         topMainPanel.add(row1);
         topMainPanel.add(row2);
         add(topMainPanel, BorderLayout.NORTH);
 
-        // CENTER: Canvas + Chat panel
+        // CENTER
         JPanel centerPanel = new JPanel(new BorderLayout(5, 5));
-
         canvas = new ClientCanvas();
         canvas.setClient(this);
-        canvas.setPreferredSize(new Dimension(1280, 720));
         canvas.setBackground(Color.BLACK);
         canvas.setFocusable(true);
-        canvas.setIgnoreRepaint(true);
-        canvas.setTransferHandler(new FileTransferHandler());
+
+        FileTransferHandler fileHandler = new FileTransferHandler();
+        fileHandler.setClient(this);
+        canvas.setTransferHandler(fileHandler);
 
         OptimizedMouseHandler mouseHandler = new OptimizedMouseHandler();
         mouseHandler.setClient(this);
         canvas.addMouseListener(mouseHandler);
         canvas.addMouseMotionListener(mouseHandler);
         canvas.addMouseWheelListener(mouseHandler);
-        canvas.addKeyListener(new OptimizedKeyHandler());
+
+        OptimizedKeyHandler keyHandler = new OptimizedKeyHandler();
+        keyHandler.setClient(this);
+        canvas.addKeyListener(keyHandler);
 
         JScrollPane scrollPane = new JScrollPane(canvas);
-        scrollPane.setPreferredSize(new Dimension(
-                Math.min(1400, screenWidth - 50),
-                Math.min(900, screenHeight - 150)
-        ));
         scrollPane.getVerticalScrollBar().setUnitIncrement(20);
-        scrollPane.getHorizontalScrollBar().setUnitIncrement(20);
         scrollPane.addComponentListener(new ComponentAdapter() {
             @Override
             public void componentResized(ComponentEvent e) {
-                if (currentViewMode.equals(VIEW_FIT_WINDOW)) {
-                    updateFitZoom();
-                }
+                if (currentViewMode.equals(VIEW_FIT_WINDOW)) updateFitZoom();
             }
         });
-
         centerPanel.add(scrollPane, BorderLayout.CENTER);
 
-        // CHAT PANEL - Right side
+        // CHAT
         chatPanel = new JPanel(new BorderLayout(5, 5));
         chatPanel.setPreferredSize(new Dimension(300, 0));
-        chatPanel.setBorder(BorderFactory.createTitledBorder(
-                BorderFactory.createLineBorder(new Color(33, 150, 243), 2),
-                "💬 Chat with Server",
-                TitledBorder.LEFT,
-                TitledBorder.TOP,
-                new Font("Arial", Font.BOLD, 12),
-                new Color(33, 150, 243)
-        ));
-
+        chatPanel.setBorder(new TitledBorder("💬 Chat"));
         chatArea = new JTextArea();
         chatArea.setEditable(false);
-        chatArea.setFont(new Font("Consolas", Font.PLAIN, 11));
+        chatArea.setFont(new Font("Consolas", Font.PLAIN, 12));
         chatArea.setLineWrap(true);
-        chatArea.setWrapStyleWord(true);
-        chatArea.setBackground(new Color(250, 250, 250));
-        JScrollPane chatScroll = new JScrollPane(chatArea);
-        chatScroll.setVerticalScrollBarPolicy(JScrollPane.VERTICAL_SCROLLBAR_ALWAYS);
+        chatPanel.add(new JScrollPane(chatArea), BorderLayout.CENTER);
 
-        JPanel chatInputPanel = new JPanel(new BorderLayout(5, 5));
-        chatInputPanel.setBorder(BorderFactory.createEmptyBorder(5, 5, 5, 5));
-
+        JPanel chatInputPanel = new JPanel(new BorderLayout());
         chatInput = new JTextField();
-        chatInput.setFont(new Font("Arial", Font.PLAIN, 12));
         chatInput.setEnabled(false);
         chatInput.addActionListener(e -> sendChatMessage());
-
         sendChatButton = createStyledButton("Send", new Color(33, 150, 243));
-        sendChatButton.setPreferredSize(new Dimension(70, 28));
         sendChatButton.setEnabled(false);
         sendChatButton.addActionListener(e -> sendChatMessage());
-
         chatInputPanel.add(chatInput, BorderLayout.CENTER);
         chatInputPanel.add(sendChatButton, BorderLayout.EAST);
-
-        chatPanel.add(chatScroll, BorderLayout.CENTER);
         chatPanel.add(chatInputPanel, BorderLayout.SOUTH);
 
         centerPanel.add(chatPanel, BorderLayout.EAST);
         add(centerPanel, BorderLayout.CENTER);
 
-        JPanel statusBar = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 3));
-        statusBar.setBackground(new Color(240, 240, 240));
-        statusBar.setBorder(BorderFactory.createMatteBorder(1, 0, 0, 0, Color.LIGHT_GRAY));
-        JLabel tipLabel = new JLabel("💡 Drag & Drop files • Ctrl+Wheel to zoom • Chat with server • 🔐 Secure connection");
-        tipLabel.setFont(new Font("Arial", Font.PLAIN, 10));
-        tipLabel.setForeground(Color.GRAY);
-        statusBar.add(tipLabel);
-        add(statusBar, BorderLayout.SOUTH);
-
-        setSize(Math.min(1750, screenWidth - 20), Math.min(1000, screenHeight - 50));
+        setSize(Math.min(1500, screenWidth - 50), Math.min(1000, screenHeight - 100));
         setLocationRelativeTo(null);
-
-        addChatMessage("System", "Chat ready. Connect to start chatting.", new Color(100, 100, 100));
     }
 
-    private void sendChatMessage() {
-        String message = chatInput.getText().trim();
-        if (message.isEmpty() || !connected) return;
-
-        try {
-            byte[] msgBytes = message.getBytes("UTF-8");
-            synchronized (out) {
-                out.writeByte(102);
-                out.writeInt(msgBytes.length);
-                out.write(msgBytes);
-                out.flush();
-            }
-
-            addChatMessage("You", message, new Color(33, 150, 243));
-            chatInput.setText("");
-        } catch (IOException e) {
-            addChatMessage("System", "Failed to send message", Color.RED);
+    private void toggleClipboardSync() {
+        if (syncClipboardCheckBox.isSelected()) {
+            startClipboardSync();
+        } else {
+            stopClipboardSync();
         }
     }
 
-    private void addChatMessage(String sender, String message, Color color) {
-        SwingUtilities.invokeLater(() -> {
-            String time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm:ss"));
-            chatArea.append("[" + time + "] " + sender + ": " + message + "\n");
-            chatArea.setCaretPosition(chatArea.getDocument().getLength());
+    private void startClipboardSync() {
+        if (clipboardSyncTimer != null) {
+            clipboardSyncTimer.stop();
+        }
+
+        clipboardSyncTimer = new javax.swing.Timer(500, e -> {
+            String newContent = clipboardManager.getNewClipboardContent();
+            if (newContent != null && connected) {
+                sendClipboardToServer(newContent);
+            }
         });
+        clipboardSyncTimer.start();
+    }
+
+    private void stopClipboardSync() {
+        if (clipboardSyncTimer != null) {
+            clipboardSyncTimer.stop();
+            clipboardSyncTimer = null;
+        }
+    }
+
+    private void sendClipboardToServer(String content) {
+        try {
+            byte[] contentBytes = content.getBytes("UTF-8");
+            synchronized (out) {
+                out.writeByte(103); // Clipboard message type
+                out.writeInt(contentBytes.length);
+                out.write(contentBytes);
+                out.flush();
+            }
+        } catch (Exception e) {
+            // Ignore
+        }
+    }
+
+    private void receiveClipboardFromServer(String content) {
+        clipboardManager.setClipboardText(content);
+    }
+
+    private void toggleServerInputLock() {
+        if (!connected) return;
+
+        boolean lock = lockServerInputCheckBox.isSelected();
+        sendInputLockCommand(lock);
+
+        if (lock) {
+            addChatMessage("System", "Server input locked", Color.RED);
+        } else {
+            addChatMessage("System", "Server input unlocked", new Color(76, 175, 80));
+        }
+    }
+
+    private void sendInputLockCommand(boolean lock) {
+        try {
+            synchronized (out) {
+                out.writeByte(104); // Input lock command message type
+                out.writeByte(lock ? 1 : 0);
+                out.flush();
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
     }
 
     private JButton createStyledButton(String text, Color color) {
@@ -311,503 +301,241 @@ public class RFBClient extends JFrame {
         btn.setBackground(color);
         btn.setForeground(Color.WHITE);
         btn.setFocusPainted(false);
-        btn.setBorderPainted(false);
-        btn.setFont(new Font("Arial", Font.BOLD, 11));
-        btn.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
-        btn.setPreferredSize(new Dimension(100, 30));
         return btn;
     }
 
+    private void sendChatMessage() {
+        String msg = chatInput.getText().trim();
+        if (msg.isEmpty() || !connected) return;
+        try {
+            byte[] bytes = msg.getBytes("UTF-8");
+            synchronized (out) {
+                out.writeByte(102); out.writeInt(bytes.length); out.write(bytes); out.flush();
+            }
+            addChatMessage("You", msg, Color.BLUE);
+            chatInput.setText("");
+        } catch (Exception e) {}
+    }
+
+    private void addChatMessage(String sender, String message, Color color) {
+        SwingUtilities.invokeLater(() -> chatArea.append(sender + ": " + message + "\n"));
+    }
+
     private void selectAndSendFile() {
-        if (!connected || fileTransferInProgress.get()) return;
-
-        JFileChooser fileChooser = new JFileChooser();
-        fileChooser.setDialogTitle("Select File to Send");
-
-        if (fileChooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
-            sendFile(fileChooser.getSelectedFile());
+        if (!connected) return;
+        JFileChooser fc = new JFileChooser();
+        if (fc.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+            sendFile(fc.getSelectedFile());
         }
     }
 
     void sendFile(File file) {
-        if (!file.exists() || !file.isFile()) {
-            JOptionPane.showMessageDialog(this, "Invalid file!", "Error", JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-
-        if (file.length() > 100 * 1024 * 1024) {
-            JOptionPane.showMessageDialog(this, "File too large! Max: 100MB", "Error", JOptionPane.ERROR_MESSAGE);
-            return;
-        }
-
-        if (!fileTransferInProgress.compareAndSet(false, true)) {
-            JOptionPane.showMessageDialog(this, "Transfer in progress!", "Info", JOptionPane.INFORMATION_MESSAGE);
-            return;
-        }
-
+        if (fileTransferInProgress.get()) return;
         new Thread(() -> {
             try {
-                updateTransferStatus("Sending: " + file.getName());
-                addChatMessage("System", "Sending file: " + file.getName(), new Color(255, 152, 0));
-
-                byte[] fileNameBytes = file.getName().getBytes("UTF-8");
-                long fileSize = file.length();
-
+                fileTransferInProgress.set(true);
+                updateTransferStatus("Sending " + file.getName() + "...");
+                byte[] name = file.getName().getBytes("UTF-8");
                 synchronized (out) {
                     out.writeByte(100);
-                    out.writeInt(fileNameBytes.length);
-                    out.write(fileNameBytes);
-                    out.writeLong(fileSize);
-
+                    out.writeInt(name.length);
+                    out.write(name);
+                    out.writeLong(file.length());
                     try (FileInputStream fis = new FileInputStream(file)) {
-                        byte[] buffer = new byte[8192];
-                        long sent = 0;
-                        int read;
-
-                        while ((read = fis.read(buffer)) != -1) {
-                            out.write(buffer, 0, read);
-                            sent += read;
-                            int progress = (int) ((sent * 100) / fileSize);
-                            updateTransferStatus("Sending: " + progress + "%");
-                        }
+                        byte[] buf = new byte[8192];
+                        int r;
+                        while ((r = fis.read(buf)) != -1) out.write(buf, 0, r);
                     }
                     out.flush();
                 }
-
-                waitForFileConfirmation();
-
-                SwingUtilities.invokeLater(() -> {
-                    addChatMessage("System", "File sent successfully!", new Color(76, 175, 80));
-                    updateTransferStatus("");
-                });
-
-            } catch (IOException e) {
-                SwingUtilities.invokeLater(() -> {
-                    addChatMessage("System", "Failed to send file: " + e.getMessage(), Color.RED);
-                    updateTransferStatus("");
-                });
+                updateTransferStatus("Sent successfully!");
+            } catch (Exception e) {
+                updateTransferStatus("Send Failed!");
             } finally {
                 fileTransferInProgress.set(false);
             }
-        }, "FileSender").start();
+        }).start();
     }
 
-    private void waitForFileConfirmation() throws IOException {
-        long startTime = System.currentTimeMillis();
-        while (System.currentTimeMillis() - startTime < 5000) {
-            if (in.available() > 0) {
-                int msgType = in.readByte() & 0xFF;
-                if (msgType == 101) return;
-            }
-            try { Thread.sleep(50); } catch (InterruptedException e) { break; }
-        }
-    }
-
-    private void updateTransferStatus(String text) {
-        SwingUtilities.invokeLater(() -> transferLabel.setText(text));
+    private void updateTransferStatus(String s) {
+        SwingUtilities.invokeLater(() -> transferLabel.setText(s));
     }
 
     private void updateViewMode() {
         currentViewMode = (String) viewModeComboBox.getSelectedItem();
-        switch (currentViewMode) {
-            case VIEW_FIT_WINDOW:
-                zoomSlider.setEnabled(false);
-                updateFitZoom();
-                break;
-            case VIEW_ACTUAL_SIZE:
-                zoomSlider.setEnabled(false);
-                zoomLevel = 1.0;
-                updateCanvasSize();
-                break;
-            case VIEW_CUSTOM_ZOOM:
-                zoomSlider.setEnabled(true);
-                zoomLevel = zoomSlider.getValue() / 100.0;
-                updateCanvasSize();
-                break;
-        }
+        if (VIEW_FIT_WINDOW.equals(currentViewMode)) updateFitZoom();
+        else if (VIEW_ACTUAL_SIZE.equals(currentViewMode)) { zoomLevel = 1.0; updateCanvasSize(); }
+        zoomSlider.setEnabled(VIEW_CUSTOM_ZOOM.equals(currentViewMode));
     }
 
     private void updateFitZoom() {
         if (screenImage == null) return;
-        JScrollPane scrollPane = (JScrollPane) canvas.getParent().getParent();
-        JViewport viewport = scrollPane.getViewport();
-        Dimension viewportSize = viewport.getSize();
-        double scaleX = (double) viewportSize.width / serverWidth;
-        double scaleY = (double) viewportSize.height / serverHeight;
-        fitZoomLevel = Math.min(scaleX, scaleY);
-        fitZoomLevel = Math.max(0.25, Math.min(2.0, fitZoomLevel));
-        zoomLevel = fitZoomLevel;
+        JViewport vp = ((JScrollPane) canvas.getParent().getParent()).getViewport();
+        double sx = (double) vp.getWidth() / serverWidth;
+        double sy = (double) vp.getHeight() / serverHeight;
+        zoomLevel = Math.min(sx, sy);
         updateCanvasSize();
     }
 
     void updateCanvasSize() {
         if (screenImage == null) return;
-        int displayWidth = (int) (serverWidth * zoomLevel);
-        int displayHeight = (int) (serverHeight * zoomLevel);
-        canvas.setPreferredSize(new Dimension(displayWidth, displayHeight));
+        canvas.setPreferredSize(new Dimension((int) (serverWidth * zoomLevel), (int) (serverHeight * zoomLevel)));
         canvas.revalidate();
-        int zoomPercent = (int) (zoomLevel * 100);
-        zoomLabel.setText(zoomPercent + "%");
-        if (!currentViewMode.equals(VIEW_CUSTOM_ZOOM)) {
-            zoomSlider.setValue(zoomPercent);
-        }
         recreateVolatileImage();
+        zoomLabel.setText((int) (zoomLevel * 100) + "%");
     }
 
     void recreateVolatileImage() {
-        if (canvas == null || screenImage == null) return;
-        GraphicsConfiguration gc = canvas.getGraphicsConfiguration();
-        if (gc != null) {
-            int displayWidth = (int) (serverWidth * zoomLevel);
-            int displayHeight = (int) (serverHeight * zoomLevel);
-            if (displayWidth > 0 && displayHeight > 0) {
-                try {
-                    volatileImage = gc.createCompatibleVolatileImage(displayWidth, displayHeight);
-                } catch (Exception e) {
-                    volatileImage = null;
-                }
-            }
-        }
+        try {
+            if (canvas.getGraphicsConfiguration() != null)
+                volatileImage = canvas.getGraphicsConfiguration().createCompatibleVolatileImage(
+                        (int) (serverWidth * zoomLevel), (int) (serverHeight * zoomLevel));
+        } catch (Exception e) {}
     }
 
     private void connectToServer() {
-        String server = serverField.getText().trim();
-        int port;
-        try {
-            port = Integer.parseInt(portField.getText().trim());
-        } catch (NumberFormatException e) {
-            JOptionPane.showMessageDialog(this, "Invalid port!");
-            return;
-        }
-
         new Thread(() -> {
             try {
-                updateStatus("⚫ CONNECTING...", Color.ORANGE);
+                String host = serverField.getText();
+                int port = Integer.parseInt(portField.getText());
 
-                socket = new Socket(server, port);
-                socket.setTcpNoDelay(true);
-                socket.setKeepAlive(true);
-                socket.setSendBufferSize(64 * 1024);
-                socket.setReceiveBufferSize(2 * 1024 * 1024);
-                socket.setPerformancePreferences(0, 1, 0);
-                socket.setTrafficClass(0x10);
-
-                in = new DataInputStream(new BufferedInputStream(socket.getInputStream(), 524288));
-                out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream(), 16384));
+                socket = new Socket(host, port);
+                in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+                out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
 
                 performHandshake();
                 readServerInit();
 
                 connected = true;
-
                 SwingUtilities.invokeLater(() -> {
-                    connectButton.setEnabled(false);
-                    disconnectButton.setEnabled(true);
-                    sendFileButton.setEnabled(true);
-                    chatInput.setEnabled(true);
-                    sendChatButton.setEnabled(true);
-                    serverField.setEnabled(false);
-                    portField.setEnabled(false);
-                    updateStatus("⚫ CONNECTED", new Color(76, 175, 80));
-                    canvas.requestFocus();
-                    updateViewMode();
-                    addChatMessage("System", "Connected to server!", new Color(76, 175, 80));
+                    connectButton.setEnabled(false); disconnectButton.setEnabled(true);
+                    sendFileButton.setEnabled(true); chatInput.setEnabled(true); sendChatButton.setEnabled(true);
+                    syncClipboardCheckBox.setEnabled(true);
+                    lockServerInputCheckBox.setEnabled(true);
+                    statusLabel.setText("🟢 CONNECTED"); statusLabel.setForeground(new Color(76, 175, 80));
                 });
 
                 startInputThread();
-
-                Thread frameRequester = new Thread(this::continuousFrameRequest, "FrameRequester");
-                frameRequester.setPriority(Thread.MAX_PRIORITY);
-                frameRequester.start();
-
-                Thread.currentThread().setPriority(Thread.MAX_PRIORITY);
+                new Thread(this::continuousFrameRequest).start();
                 readServerMessages();
 
-            } catch (IOException e) {
-                SwingUtilities.invokeLater(() -> {
-                    JOptionPane.showMessageDialog(this, "Failed: " + e.getMessage());
-                    updateStatus("⚫ FAILED", Color.RED);
-                    addChatMessage("System", "Connection failed", Color.RED);
-                });
+            } catch (Exception e) {
+                SwingUtilities.invokeLater(() ->
+                        JOptionPane.showMessageDialog(this, "Connection failed: " + e.getMessage())
+                );
+                disconnect();
             }
-        }, "VNC-Connect").start();
+        }).start();
     }
 
     private void performHandshake() throws IOException {
-        // 1. Receive server version
-        byte[] serverVersion = new byte[12];
-        in.readFully(serverVersion);
-        String serverVer = new String(serverVersion).trim();
-        addChatMessage("System", "Server: " + serverVer, Color.GRAY);
+        byte[] ver = new byte[12]; in.readFully(ver);
+        out.writeBytes("RFB 003.008\n"); out.flush();
+        int numSec = in.readByte();
+        byte[] types = new byte[numSec]; in.readFully(types);
 
-        // 2. Send client version
-        out.writeBytes("RFB 003.008\n");
-        out.flush();
+        int type = 1;
+        for (byte t : types) if (t == 2) type = 2;
+        out.writeByte(type); out.flush();
 
-        // 3. Receive security types
-        int numSecTypes = in.readByte() & 0xFF;
-
-        if (numSecTypes == 0) {
-            // Connection failed
-            int reasonLen = in.readInt();
-            byte[] reason = new byte[reasonLen];
-            in.readFully(reason);
-            throw new IOException("Server refused: " + new String(reason));
+        if (type == 2) {
+            byte[] challenge = new byte[16]; in.readFully(challenge);
+            String pwd = JOptionPane.showInputDialog("Enter Server Password:");
+            if (pwd == null) throw new IOException("No password");
+            out.write(encryptChallenge(challenge, pwd)); out.flush();
+            int res = in.readInt();
+            if (res != 0) throw new IOException("Auth Failed");
+        } else {
+            in.readInt();
         }
-
-        byte[] secTypes = new byte[numSecTypes];
-        in.readFully(secTypes);
-
-        // 4. Choose security type (prefer VNC Auth over None)
-        int chosenType = 1; // Default to None
-        for (byte type : secTypes) {
-            if (type == 2) {
-                chosenType = 2;
-                break;
-            }
-        }
-
-        out.writeByte(chosenType);
-        out.flush();
-
-        // 5. Perform authentication based on type
-        if (chosenType == 1) {
-            // No authentication
-            int secResult = in.readInt();
-            if (secResult != 0) {
-                throw new IOException("Security handshake failed");
-            }
-            addChatMessage("System", "✅ Connected (No Auth)", new Color(76, 175, 80));
-
-        } else if (chosenType == 2) {
-            // VNC Authentication
-            if (!performVNCAuthentication()) {
-                throw new IOException("Authentication failed - Wrong password");
-            }
-            addChatMessage("System", "✅ Authenticated successfully", new Color(76, 175, 80));
-        }
-
-        // 6. ClientInit - shared flag
-        out.writeByte(1); // Shared desktop
-        out.flush();
-    }
-
-    private boolean performVNCAuthentication() throws IOException {
-        // 1. Receive 16-byte challenge from server
-        byte[] challenge = new byte[16];
-        in.readFully(challenge);
-
-        addChatMessage("System", "🔑 Authentication required", Color.ORANGE);
-
-        // 2. Ask user for password
-        String password = promptForPassword();
-
-        if (password == null || password.isEmpty()) {
-            return false;
-        }
-
-        // Save password for this session
-        savedPassword = password;
-
-        // 3. Encrypt challenge with password
-        byte[] response = encryptChallenge(challenge, password);
-
-        // 4. Send encrypted response
-        out.write(response);
-        out.flush();
-
-        addChatMessage("System", "🔐 Sent encrypted response", Color.ORANGE);
-
-        // 5. Receive security result
-        int result = in.readInt();
-
-        if (result != 0) {
-            // Authentication failed - read reason if available
-            try {
-                int reasonLen = in.readInt();
-                if (reasonLen > 0 && reasonLen < 10000) {
-                    byte[] reasonBytes = new byte[reasonLen];
-                    in.readFully(reasonBytes);
-                    String reason = new String(reasonBytes, "UTF-8");
-                    addChatMessage("System", "❌ Auth failed: " + reason, Color.RED);
-                }
-            } catch (Exception e) {
-                addChatMessage("System", "❌ Wrong password!", Color.RED);
-            }
-            return false;
-        }
-
-        return true;
-    }
-
-    private String promptForPassword() {
-        // Use saved password if available
-        if (savedPassword != null) {
-            int choice = JOptionPane.showConfirmDialog(
-                    this,
-                    "Use saved password?",
-                    "VNC Authentication",
-                    JOptionPane.YES_NO_OPTION
-            );
-            if (choice == JOptionPane.YES_OPTION) {
-                return savedPassword;
-            }
-        }
-
-        JPasswordField passwordField = new JPasswordField(20);
-        JCheckBox rememberBox = new JCheckBox("Remember for this session");
-
-        JPanel panel = new JPanel();
-        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
-
-        JLabel label = new JLabel("🔐 Enter VNC Password:");
-        label.setFont(new Font("Arial", Font.BOLD, 12));
-        panel.add(label);
-        panel.add(Box.createVerticalStrut(10));
-        panel.add(passwordField);
-        panel.add(Box.createVerticalStrut(5));
-        panel.add(rememberBox);
-
-        int result = JOptionPane.showConfirmDialog(
-                this,
-                panel,
-                "VNC Authentication Required",
-                JOptionPane.OK_CANCEL_OPTION,
-                JOptionPane.PLAIN_MESSAGE
-        );
-
-        if (result == JOptionPane.OK_OPTION) {
-            String pass = new String(passwordField.getPassword());
-            if (rememberBox.isSelected()) {
-                savedPassword = pass;
-            }
-            return pass;
-        }
-
-        return null;
+        out.writeByte(1); out.flush();
     }
 
     private byte[] encryptChallenge(byte[] challenge, String password) {
         try {
-            // Prepare password key (8 bytes, padded with nulls)
             byte[] key = new byte[8];
-            byte[] passBytes = password.getBytes("UTF-8");
-            System.arraycopy(passBytes, 0, key, 0, Math.min(passBytes.length, 8));
-
-            // VNC uses bit-reversed DES keys
-            for (int i = 0; i < 8; i++) {
-                key[i] = reverseBits(key[i]);
-            }
-
-            // DES encryption
-            SecretKeySpec secretKey = new SecretKeySpec(key, "DES");
-            Cipher cipher = Cipher.getInstance("DES/ECB/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey);
-
-            return cipher.doFinal(challenge);
-
-        } catch (Exception e) {
-            e.printStackTrace();
-            addChatMessage("System", "❌ Encryption error: " + e.getMessage(), Color.RED);
-            return new byte[16];
-        }
+            byte[] p = password.getBytes("UTF-8");
+            System.arraycopy(p, 0, key, 0, Math.min(p.length, 8));
+            for (int i = 0; i < 8; i++) key[i] = reverseBits(key[i]);
+            SecretKeySpec k = new SecretKeySpec(key, "DES");
+            Cipher c = Cipher.getInstance("DES/ECB/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, k);
+            return c.doFinal(challenge);
+        } catch (Exception e) { return new byte[16]; }
     }
 
     private byte reverseBits(byte b) {
-        int result = 0;
-        for (int i = 0; i < 8; i++) {
-            result <<= 1;
-            result |= (b & 1);
-            b >>= 1;
-        }
-        return (byte) result;
-    }
-
-    private void continuousFrameRequest() {
-        try {
-            Thread.sleep(100);
-            sendFramebufferUpdateRequest(false);
-            while (connected) {
-                Thread.sleep(1);
-                if (connected) sendFramebufferUpdateRequest(true);
-            }
-        } catch (InterruptedException e) {}
+        int r = 0;
+        for (int i = 0; i < 8; i++) { r <<= 1; r |= (b & 1); b >>= 1; }
+        return (byte) r;
     }
 
     private void readServerInit() throws IOException {
         serverWidth = in.readShort() & 0xFFFF;
         serverHeight = in.readShort() & 0xFFFF;
         in.skipBytes(16);
-
         int nameLen = in.readInt();
-        byte[] nameBytes = new byte[nameLen];
-        in.readFully(nameBytes);
-        String desktopName = new String(nameBytes);
+        byte[] name = new byte[nameLen]; in.readFully(name);
 
         SwingUtilities.invokeLater(() -> {
-            setTitle("VNC - " + desktopName + " (" + serverWidth + "x" + serverHeight + ")");
-
-            for (int i = 0; i < 3; i++) {
-                buffers[i] = new BufferedImage(serverWidth, serverHeight, BufferedImage.TYPE_INT_RGB);
-                bufferPixels[i] = ((DataBufferInt) buffers[i].getRaster().getDataBuffer()).getData();
-            }
-
-            screenImage = buffers[0];
-            pixels = bufferPixels[0];
-            canvas.setPreferredSize(new Dimension(serverWidth, serverHeight));
-            canvas.revalidate();
-            recreateVolatileImage();
+            screenImage = new BufferedImage(serverWidth, serverHeight, BufferedImage.TYPE_INT_RGB);
+            updateViewMode();
         });
     }
 
-    private void readServerMessages() {
-        lastFpsTime = System.nanoTime();
+    private void continuousFrameRequest() {
         while (connected) {
             try {
-                long frameStart = System.nanoTime();
-                int msgType = in.readByte() & 0xFF;
-
-                switch (msgType) {
-                    case 0:
-                        handleFramebufferUpdate();
-                        long latency = (System.nanoTime() - frameStart) / 1_000_000;
-                        updateLatency(latency);
-                        break;
-                    case 1:
-                        handleSetColorMap();
-                        break;
-                    case 2:
-                        Toolkit.getDefaultToolkit().beep();
-                        break;
-                    case 3:
-                        handleServerCutText();
-                        break;
-                    case 101:
-                        break;
-                    case 102:
-                        handleChatMessage();
-                        break;
+                Thread.sleep(50);
+                synchronized (out) {
+                    out.writeByte(3); out.writeByte(1); out.writeShort(0); out.writeShort(0);
+                    out.writeShort(serverWidth); out.writeShort(serverHeight); out.flush();
                 }
-            } catch (IOException e) {
-                if (connected) disconnect();
-                break;
-            }
+            } catch (Exception e) {}
         }
     }
 
-    private void handleChatMessage() throws IOException {
-        int msgLen = in.readInt();
-        byte[] msgBytes = new byte[msgLen];
-        in.readFully(msgBytes);
-        String message = new String(msgBytes, "UTF-8");
-        addChatMessage("Server", message, new Color(255, 87, 34));
+    private void startInputThread() {
+        inputThreadRunning.set(true);
+        new Thread(() -> {
+            while (connected && inputThreadRunning.get()) {
+                InputCommand cmd = inputQueue.poll();
+                if (cmd != null) try { cmd.execute(); } catch (Exception e) {}
+                else try { Thread.sleep(1); } catch (Exception e) {}
+            }
+        }).start();
+    }
+
+    public interface InputCommand { void execute() throws IOException; }
+
+    private void readServerMessages() {
+        while (connected) {
+            try {
+                int msgType = in.readByte() & 0xFF;
+                switch (msgType) {
+                    case 0: handleFramebufferUpdate(); break;
+                    case 2: Toolkit.getDefaultToolkit().beep(); break;
+                    case 101: updateTransferStatus("File Sent OK!"); break;
+                    case 102:
+                        int len = in.readInt();
+                        byte[] b = new byte[len]; in.readFully(b);
+                        addChatMessage("Server", new String(b, "UTF-8"), Color.RED);
+                        break;
+                    case 103:
+                        int clipLen = in.readInt();
+                        byte[] clipBytes = new byte[clipLen]; in.readFully(clipBytes);
+                        receiveClipboardFromServer(new String(clipBytes, "UTF-8"));
+                        break;
+                }
+            } catch (IOException e) {
+                disconnect();
+            }
+        }
     }
 
     private void handleFramebufferUpdate() throws IOException {
         in.readByte();
         int numRects = in.readShort() & 0xFFFF;
-        int writeIdx = writeBuffer.get();
-        int[] currentPixels = bufferPixels[writeIdx];
 
         for (int i = 0; i < numRects; i++) {
             int x = in.readShort() & 0xFFFF;
@@ -816,142 +544,51 @@ public class RFBClient extends JFrame {
             int h = in.readShort() & 0xFFFF;
             int encoding = in.readInt();
 
-            if (encoding == 0 && currentPixels != null) {
-                for (int row = 0; row < h; row++) {
-                    int offset = (y + row) * serverWidth + x;
-                    for (int col = 0; col < w; col++) {
-                        int pixel = in.readInt();
-                        int idx = offset + col;
-                        if (idx >= 0 && idx < currentPixels.length) {
-                            currentPixels[idx] = pixel;
-                        }
-                    }
+            if (encoding == 1) {
+                int length = in.readInt();
+                byte[] jpegData = new byte[length];
+                in.readFully(jpegData);
+
+                ByteArrayInputStream bais = new ByteArrayInputStream(jpegData);
+                BufferedImage chunk = ImageIO.read(bais);
+
+                if (chunk != null) {
+                    Graphics2D g = screenImage.createGraphics();
+                    g.drawImage(chunk, x, y, null);
+                    g.dispose();
                 }
             }
         }
-
-        int oldReadBuffer = readBuffer.getAndSet(writeIdx);
-        writeBuffer.set(oldReadBuffer);
-        screenImage = buffers[readBuffer.get()];
-        pixels = bufferPixels[readBuffer.get()];
         frameReady = true;
 
         int count = frameCount.incrementAndGet();
-        long now = System.nanoTime();
-        long elapsed = now - lastFpsTime;
-
-        if (elapsed >= 1_000_000_000L) {
-            double fps = count / (elapsed / 1_000_000_000.0);
-            SwingUtilities.invokeLater(() -> fpsLabel.setText(String.format("FPS: %.0f", fps)));
+        if (System.nanoTime() - lastFpsTime >= 1_000_000_000L) {
+            SwingUtilities.invokeLater(() -> fpsLabel.setText("FPS: " + count));
             frameCount.set(0);
-            lastFpsTime = now;
+            lastFpsTime = System.nanoTime();
         }
-    }
-
-    private void handleSetColorMap() throws IOException {
-        in.skipBytes(1);
-        int firstColor = in.readShort() & 0xFFFF;
-        int numColors = in.readShort() & 0xFFFF;
-        in.skipBytes(numColors * 6);
-    }
-
-    private void handleServerCutText() throws IOException {
-        in.skipBytes(3);
-        int length = in.readInt();
-        if (length > 0 && length < 1000000) in.skipBytes(length);
-    }
-
-    private void sendFramebufferUpdateRequest(boolean incremental) {
-        if (!connected) return;
-        try {
-            synchronized (out) {
-                out.writeByte(3);
-                out.writeByte(incremental ? 1 : 0);
-                out.writeShort(0);
-                out.writeShort(0);
-                out.writeShort(serverWidth);
-                out.writeShort(serverHeight);
-                out.flush();
-            }
-        } catch (IOException e) {
-            disconnect();
-        }
-    }
-
-    private void startInputThread() {
-        if (inputThreadRunning.compareAndSet(false, true)) {
-            Thread inputThread = new Thread(() -> {
-                while (connected && inputThreadRunning.get()) {
-                    try {
-                        InputCommand cmd = inputQueue.poll();
-                        if (cmd != null) cmd.execute();
-                        else Thread.yield();
-                    } catch (Exception e) {}
-                }
-                inputThreadRunning.set(false);
-            }, "InputSender");
-            inputThread.setPriority(Thread.MAX_PRIORITY);
-            inputThread.start();
-        }
-    }
-
-    public  interface InputCommand {
-        void execute() throws IOException;
     }
 
     public void disconnect() {
         connected = false;
-        inputThreadRunning.set(false);
-        frameReady = false;
+        stopClipboardSync();
 
-        try {
-            if (socket != null && !socket.isClosed()) socket.close();
-        } catch (IOException e) {}
+        // Unlock server input before disconnect
+        if (lockServerInputCheckBox.isSelected()) {
+            sendInputLockCommand(false);
+        }
 
+        try { if (socket != null) socket.close(); } catch (Exception e) {}
         SwingUtilities.invokeLater(() -> {
-            connectButton.setEnabled(true);
-            disconnectButton.setEnabled(false);
-            sendFileButton.setEnabled(false);
-            chatInput.setEnabled(false);
-            sendChatButton.setEnabled(false);
-            serverField.setEnabled(true);
-            portField.setEnabled(true);
-            updateStatus("⚫ OFFLINE", Color.RED);
-            fpsLabel.setText("FPS: 0");
-            latencyLabel.setText("Latency: 0ms");
-            transferLabel.setText("");
-            addChatMessage("System", "Disconnected from server", Color.RED);
-            setTitle("RFB Client - Ultra Smooth + File Transfer + Chat + Auth");
+            connectButton.setEnabled(true); disconnectButton.setEnabled(false);
+            sendFileButton.setEnabled(false); chatInput.setEnabled(false); sendChatButton.setEnabled(false);
+            syncClipboardCheckBox.setEnabled(false); syncClipboardCheckBox.setSelected(false);
+            lockServerInputCheckBox.setEnabled(false); lockServerInputCheckBox.setSelected(false);
+            statusLabel.setText("⚫ OFFLINE"); statusLabel.setForeground(Color.RED);
         });
-    }
-
-    private void updateStatus(String text, Color color) {
-        SwingUtilities.invokeLater(() -> {
-            statusLabel.setText(text);
-            statusLabel.setForeground(color);
-        });
-    }
-
-    private void updateLatency(long ms) {
-        SwingUtilities.invokeLater(() -> latencyLabel.setText("Latency: " + ms + "ms"));
     }
 
     public static void main(String[] args) {
-        System.setProperty("sun.java2d.opengl", "true");
-        System.setProperty("sun.java2d.d3d", "true");
-        System.setProperty("sun.java2d.accthreshold", "0");
-        System.setProperty("sun.java2d.translaccel", "true");
-        System.setProperty("sun.java2d.ddforcevram", "true");
-        System.setProperty("sun.java2d.ddoffscreen", "true");
-        System.setProperty("sun.java2d.noddraw", "false");
-
-        SwingUtilities.invokeLater(() -> {
-            try {
-                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-            new RFBClient().setVisible(true);
-        });
+        SwingUtilities.invokeLater(() -> new RFBClient().setVisible(true));
     }
 }

@@ -1,0 +1,8 @@
+<component name="ArtifactManager">
+  <artifact type="jar" name="Remote_Desktop_VNC:jar2">
+    <output-path>$PROJECT_DIR$/out/artifacts/Remote_Desktop_VNC_jar2</output-path>
+    <root id="archive" name="Remote_Desktop_VNC.jar">
+      <element id="module-output" name="Remote_Desktop_VNC" />
+    </root>
+  </artifact>
+</component>
