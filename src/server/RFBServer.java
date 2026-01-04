@@ -1,16 +1,20 @@
 package server;
 
+import utils.NgrokManager;
+import utils.ClipboardManager;
+import utils.InputLocker;
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
 import javax.swing.*;
+import javax.swing.Timer;
 import javax.swing.border.TitledBorder;
 import java.awt.*;
+import java.awt.datatransfer.*;
 import java.awt.event.*;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferInt;
 import java.io.*;
 import java.net.*;
-import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
@@ -24,6 +28,15 @@ public class RFBServer extends JFrame {
     Robot robot;
     private volatile boolean serverRunning = false;
 
+    // Ngrok
+    private NgrokManager ngrokManager;
+    private boolean useNgrok = false;
+
+    // Clipboard & Input Lock
+    private ClipboardManager clipboardManager;
+    private InputLocker inputLocker;
+    private javax.swing.Timer clipboardSyncTimer;
+
     private JButton startButton, stopButton, openFolderButton;
     private JTextField portField, qualityField;
     private JTextArea logArea;
@@ -35,6 +48,15 @@ public class RFBServer extends JFrame {
     private JComboBox<String> resolutionComboBox;
     private JTextField savePathField;
     private JButton browseFolderButton;
+
+    // Ngrok UI
+    private JCheckBox useNgrokCheckBox;
+    private JLabel ngrokUrlLabel;
+    private JButton copyUrlButton;
+
+    // Clipboard & Input Lock UI
+    private JCheckBox syncClipboardCheckBox;
+    private JLabel inputLockStatusLabel;
 
     // Authentication UI
     private JPasswordField passwordField;
@@ -56,7 +78,7 @@ public class RFBServer extends JFrame {
     private int quality = 10;
     String savePath = System.getProperty("user.home") + File.separator + "VNC_Received";
 
-    private BufferedImage sharedScreen;
+    BufferedImage sharedScreen;
     int[] sharedPixels;
     final AtomicLong frameVersion = new AtomicLong(0);
 
@@ -70,6 +92,9 @@ public class RFBServer extends JFrame {
     });
 
     public RFBServer() {
+        ngrokManager = new NgrokManager();
+        clipboardManager = new ClipboardManager();
+        inputLocker = new InputLocker();
         initializeResolutions();
         initializeUI();
         createSaveDirectory();
@@ -93,16 +118,17 @@ public class RFBServer extends JFrame {
     }
 
     private void initializeUI() {
-        setTitle("RFB Server - Ultra HD VNC + File Transfer + Chat + Auth");
+        setTitle("RFB Server - Ultra HD VNC + File Transfer + Chat + Auth + Ngrok");
         setDefaultCloseOperation(EXIT_ON_CLOSE);
         setLayout(new BorderLayout(5, 5));
 
         Dimension screenSize = Toolkit.getDefaultToolkit().getScreenSize();
 
-        JPanel topPanel = new JPanel(new GridLayout(3, 1, 5, 5));
+        JPanel topPanel = new JPanel(new GridLayout(5, 1, 5, 5));
         topPanel.setBackground(Color.WHITE);
-        topPanel.setBorder(BorderFactory.createTitledBorder("🔐 Secure VNC Server"));
+        topPanel.setBorder(BorderFactory.createTitledBorder("🔒 Secure VNC Server"));
 
+        // ROW 1: Basic Settings
         JPanel row1 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 5));
         row1.add(new JLabel("Port:"));
         portField = new JTextField("5900", 5);
@@ -129,7 +155,7 @@ public class RFBServer extends JFrame {
         // ROW 2: Authentication
         JPanel row2 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 5));
 
-        enableAuthCheckBox = new JCheckBox("🔐 Enable Authentication", true);
+        enableAuthCheckBox = new JCheckBox("🔒 Enable Authentication", true);
         enableAuthCheckBox.addActionListener(e -> {
             authEnabled = enableAuthCheckBox.isSelected();
             passwordField.setEnabled(authEnabled);
@@ -145,24 +171,55 @@ public class RFBServer extends JFrame {
         changePassBtn.addActionListener(e -> changePassword());
         row2.add(changePassBtn);
 
-        // ROW 3: File Path
+        // ROW 3: Ngrok Settings
         JPanel row3 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 5));
-        row3.add(new JLabel("📁 Save Path:"));
+
+        useNgrokCheckBox = new JCheckBox("🌐 Use Ngrok (Access from Internet)", false);
+        useNgrokCheckBox.setFont(new Font("Arial", Font.BOLD, 11));
+        row3.add(useNgrokCheckBox);
+
+        ngrokUrlLabel = new JLabel("Ngrok URL: Not started");
+        ngrokUrlLabel.setForeground(new Color(100, 100, 100));
+        ngrokUrlLabel.setFont(new Font("Consolas", Font.PLAIN, 11));
+        row3.add(ngrokUrlLabel);
+
+        copyUrlButton = createButton("📋 Copy", new Color(33, 150, 243));
+        copyUrlButton.setEnabled(false);
+        copyUrlButton.addActionListener(e -> copyNgrokUrl());
+        row3.add(copyUrlButton);
+
+        // ROW 4: File Path
+        JPanel row4 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 5));
+        row4.add(new JLabel("📁 Save Path:"));
         savePathField = new JTextField(savePath, 30);
         savePathField.setEditable(false);
-        row3.add(savePathField);
+        row4.add(savePathField);
 
         browseFolderButton = createButton("📂 Browse", new Color(33, 150, 243));
         browseFolderButton.addActionListener(e -> browseSaveFolder());
-        row3.add(browseFolderButton);
+        row4.add(browseFolderButton);
 
         openFolderButton = createButton("🗂️ Open Folder", new Color(156, 39, 176));
         openFolderButton.addActionListener(e -> openSaveFolder());
-        row3.add(openFolderButton);
+        row4.add(openFolderButton);
+
+        // ROW 5: Clipboard & Input Lock Status
+        JPanel row5 = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 5));
+
+        syncClipboardCheckBox = new JCheckBox("📋 Sync Clipboard", false);
+        syncClipboardCheckBox.setToolTipText("Đồng bộ clipboard giữa server và client");
+        syncClipboardCheckBox.addActionListener(e -> toggleClipboardSync());
+        row5.add(syncClipboardCheckBox);
+
+        inputLockStatusLabel = new JLabel("");
+        inputLockStatusLabel.setFont(new Font("Arial", Font.BOLD, 11));
+        row5.add(inputLockStatusLabel);
 
         topPanel.add(row1);
         topPanel.add(row2);
         topPanel.add(row3);
+        topPanel.add(row4);
+        topPanel.add(row5);
         add(topPanel, BorderLayout.NORTH);
 
         JPanel centerPanel = new JPanel(new BorderLayout(5, 5));
@@ -244,10 +301,113 @@ public class RFBServer extends JFrame {
         setLocationRelativeTo(null);
         setVisible(true);
 
-        addLog("🔐 Secure VNC Server Ready");
+        addLog("🔒 Secure VNC Server Ready");
         addLog("📁 Files will be saved to: " + savePath);
         addLog("🔑 Default password: " + serverPassword);
+        addLog("💡 Enable 'Use Ngrok' to access from anywhere!");
         addChatMessage("System", "Chat ready. Start server to enable chat.", new Color(100, 100, 100));
+    }
+
+    private void toggleClipboardSync() {
+        if (syncClipboardCheckBox.isSelected()) {
+            if (!serverRunning) {
+                JOptionPane.showMessageDialog(this,
+                        "Please start the server first!",
+                        "Warning", JOptionPane.WARNING_MESSAGE);
+                syncClipboardCheckBox.setSelected(false);
+                return;
+            }
+            startClipboardSync();
+        } else {
+            stopClipboardSync();
+        }
+    }
+
+    private void startClipboardSync() {
+        if (clipboardSyncTimer != null) {
+            clipboardSyncTimer.stop();
+        }
+
+        clipboardSyncTimer = new javax.swing.Timer(500, e -> {
+            String newContent = clipboardManager.getNewClipboardContent();
+            if (newContent != null && !clients.isEmpty()) {
+                sendClipboardToClients(newContent);
+            }
+        });
+        clipboardSyncTimer.start();
+
+        addLog("📋 Clipboard sync enabled");
+        addChatMessage("System", "Clipboard sync started", new Color(33, 150, 243));
+    }
+
+    private void stopClipboardSync() {
+        if (clipboardSyncTimer != null) {
+            clipboardSyncTimer.stop();
+            clipboardSyncTimer = null;
+        }
+        addLog("📋 Clipboard sync disabled");
+    }
+
+    private void sendClipboardToClients(String content) {
+        try {
+            byte[] contentBytes = content.getBytes("UTF-8");
+            for (ClientHandler client : clients) {
+                try {
+                    synchronized (client.out) {
+                        client.out.writeByte(103); // Clipboard message type
+                        client.out.writeInt(contentBytes.length);
+                        client.out.write(contentBytes);
+                        client.out.flush();
+                    }
+                } catch (Exception e) {
+                    // Client disconnected
+                }
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    void receiveClipboardFromClient(String content) {
+        clipboardManager.setClipboardText(content);
+        addLog("📋 Clipboard updated from client");
+    }
+
+    // Nhận lệnh lock/unlock từ Client
+    void handleInputLockCommand(boolean lock) {
+        if (lock) {
+            inputLocker.lock();
+            SwingUtilities.invokeLater(() -> {
+                inputLockStatusLabel.setText("🔒 INPUT LOCKED BY CLIENT");
+                inputLockStatusLabel.setForeground(Color.RED);
+            });
+            addLog("🔒 Server input locked by client");
+            addChatMessage("System", "Server input LOCKED by client", Color.RED);
+        } else {
+            inputLocker.unlock();
+            SwingUtilities.invokeLater(() -> {
+                inputLockStatusLabel.setText("");
+            });
+            addLog("🔓 Server input unlocked by client");
+            addChatMessage("System", "Server input unlocked by client", new Color(76, 175, 80));
+        }
+    }
+
+    private void copyNgrokUrl() {
+        String url = ngrokManager.getFullAddress();
+        if (url != null) {
+            StringSelection selection = new StringSelection(url);
+            Clipboard clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
+            clipboard.setContents(selection, null);
+
+            JOptionPane.showMessageDialog(this,
+                    "Copied to clipboard!\n\n" +
+                            "Share this with your client:\n" +
+                            "Host: " + ngrokManager.getPublicUrl() + "\n" +
+                            "Port: " + ngrokManager.getPublicPort(),
+                    "Ngrok URL Copied",
+                    JOptionPane.INFORMATION_MESSAGE);
+        }
     }
 
     private void changePassword() {
@@ -350,52 +510,88 @@ public class RFBServer extends JFrame {
     }
 
     private void startServer() {
-        try {
-            int port = Integer.parseInt(portField.getText());
-            quality = Math.max(1, Math.min(10, Integer.parseInt(qualityField.getText())));
-            currentResolution = resolutions.get(resolutionComboBox.getSelectedItem());
+        new Thread(() -> {
+            try {
+                int port = Integer.parseInt(portField.getText());
+                quality = Math.max(1, Math.min(10, Integer.parseInt(qualityField.getText())));
+                currentResolution = resolutions.get(resolutionComboBox.getSelectedItem());
 
-            // Get password from field
-            serverPassword = new String(passwordField.getPassword());
-            authEnabled = enableAuthCheckBox.isSelected();
+                serverPassword = new String(passwordField.getPassword());
+                authEnabled = enableAuthCheckBox.isSelected();
+                useNgrok = useNgrokCheckBox.isSelected();
 
-            robot = new Robot();
-            robot.setAutoDelay(0);
-            robot.setAutoWaitForIdle(false);
+                robot = new Robot();
+                robot.setAutoDelay(0);
+                robot.setAutoWaitForIdle(false);
 
-            Dimension screenSize = Toolkit.getDefaultToolkit().getScreenSize();
-            calculateVirtualResolution(screenSize.width, screenSize.height);
+                Dimension screenSize = Toolkit.getDefaultToolkit().getScreenSize();
+                calculateVirtualResolution(screenSize.width, screenSize.height);
 
-            sharedScreen = new BufferedImage(virtualWidth, virtualHeight, BufferedImage.TYPE_INT_RGB);
-            sharedPixels = ((DataBufferInt) sharedScreen.getRaster().getDataBuffer()).getData();
+                sharedScreen = new BufferedImage(virtualWidth, virtualHeight, BufferedImage.TYPE_INT_RGB);
+                sharedPixels = ((DataBufferInt) sharedScreen.getRaster().getDataBuffer()).getData();
 
-            serverSocket = new ServerSocket(port);
-            serverSocket.setPerformancePreferences(0, 1, 0);
-            serverRunning = true;
+                // Start local server
+                serverSocket = new ServerSocket(port);
+                serverSocket.setPerformancePreferences(0, 1, 0);
 
-            startButton.setEnabled(false);
-            stopButton.setEnabled(true);
-            chatInput.setEnabled(true);
-            sendChatButton.setEnabled(true);
-            portField.setEnabled(false);
-            qualityField.setEnabled(false);
-            resolutionComboBox.setEnabled(false);
-            enableAuthCheckBox.setEnabled(false);
-            passwordField.setEnabled(false);
+                serverRunning = true;
 
-            statusLabel.setText("⚫ ONLINE - " + virtualWidth + "x" + virtualHeight);
-            statusLabel.setForeground(new Color(76, 175, 80));
+                SwingUtilities.invokeLater(() -> {
+                    startButton.setEnabled(false);
+                    stopButton.setEnabled(true);
+                    chatInput.setEnabled(true);
+                    sendChatButton.setEnabled(true);
+                    portField.setEnabled(false);
+                    qualityField.setEnabled(false);
+                    resolutionComboBox.setEnabled(false);
+                    enableAuthCheckBox.setEnabled(false);
+                    passwordField.setEnabled(false);
+                    useNgrokCheckBox.setEnabled(false);
 
-            addLog("🚀 Server started - " + virtualWidth + "x" + virtualHeight + " Q" + quality);
-            addLog("🔐 Authentication: " + (authEnabled ? "ENABLED" : "DISABLED"));
-            addLog("📡 Listening on port " + port);
-            addChatMessage("System", "Server started. Waiting for clients...", new Color(76, 175, 80));
+                    statusLabel.setText("🟢 ONLINE - " + virtualWidth + "x" + virtualHeight);
+                    statusLabel.setForeground(new Color(76, 175, 80));
+                });
 
-            startCaptureThread();
-            new Thread(this::acceptConnections, "Accept").start();
-        } catch (Exception e) {
-            JOptionPane.showMessageDialog(this, "Error: " + e.getMessage());
-        }
+                addLog("🚀 Server started - " + virtualWidth + "x" + virtualHeight + " Q" + quality);
+                addLog("🔒 Authentication: " + (authEnabled ? "ENABLED" : "DISABLED"));
+                addLog("📡 Listening on port " + port);
+
+                // Start ngrok if enabled
+                if (useNgrok) {
+                    addLog("🌐 Starting Ngrok tunnel...");
+                    if (ngrokManager.startTunnel(port)) {
+                        String ngrokUrl = ngrokManager.getFullAddress();
+                        SwingUtilities.invokeLater(() -> {
+                            ngrokUrlLabel.setText("Ngrok: " + ngrokUrl);
+                            ngrokUrlLabel.setForeground(new Color(76, 175, 80));
+                            copyUrlButton.setEnabled(true);
+                        });
+                        addLog("✅ Ngrok tunnel created: " + ngrokUrl);
+                        addLog("📤 Share this address with clients!");
+                        addChatMessage("System", "Ngrok active: " + ngrokUrl, new Color(76, 175, 80));
+                    } else {
+                        addLog("❌ Failed to start Ngrok! Make sure ngrok is installed.");
+                        addLog("💡 Download from: https://ngrok.com/download");
+                        SwingUtilities.invokeLater(() -> {
+                            ngrokUrlLabel.setText("Ngrok: FAILED - Check logs");
+                            ngrokUrlLabel.setForeground(Color.RED);
+                        });
+                    }
+                } else {
+                    addLog("💡 Local mode - Use your local IP to connect");
+                }
+
+                addChatMessage("System", "Server started. Waiting for clients...", new Color(76, 175, 80));
+
+                startCaptureThread();
+                new Thread(this::acceptConnections, "Accept").start();
+
+            } catch (Exception e) {
+                SwingUtilities.invokeLater(() ->
+                        JOptionPane.showMessageDialog(this, "Error: " + e.getMessage())
+                );
+            }
+        }).start();
     }
 
     private void startCaptureThread() {
@@ -471,6 +667,27 @@ public class RFBServer extends JFrame {
     private void stopServer() {
         serverRunning = false;
 
+        // Stop clipboard sync
+        stopClipboardSync();
+        syncClipboardCheckBox.setSelected(false);
+
+        // Unlock input
+        if (inputLocker.isLocked()) {
+            inputLocker.unlock();
+            inputLockStatusLabel.setText("");
+        }
+
+        // Stop ngrok
+        if (useNgrok && ngrokManager.isRunning()) {
+            ngrokManager.stopTunnel();
+            addLog("🌐 Ngrok tunnel stopped");
+            SwingUtilities.invokeLater(() -> {
+                ngrokUrlLabel.setText("Ngrok URL: Not started");
+                ngrokUrlLabel.setForeground(new Color(100, 100, 100));
+                copyUrlButton.setEnabled(false);
+            });
+        }
+
         try {
             if (serverSocket != null && !serverSocket.isClosed()) {
                 serverSocket.close();
@@ -491,6 +708,7 @@ public class RFBServer extends JFrame {
         resolutionComboBox.setEnabled(true);
         enableAuthCheckBox.setEnabled(true);
         passwordField.setEnabled(authEnabled);
+        useNgrokCheckBox.setEnabled(true);
 
         statusLabel.setText("⚫ OFFLINE");
         statusLabel.setForeground(Color.RED);
@@ -518,7 +736,7 @@ public class RFBServer extends JFrame {
                 SwingUtilities.invokeLater(() -> clientsLabel.setText("Clients: " + count));
                 addLog("🔌 Connection from: " + ip);
 
-                ClientHandler client = new ClientHandler(socket, ip, this);  // ← THÊM 'this'
+                ClientHandler client = new ClientHandler(socket, ip, this);
                 clients.add(client);
                 client.setServer(this);
                 client.start();

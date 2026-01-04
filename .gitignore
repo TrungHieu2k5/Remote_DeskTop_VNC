@@ -27,3 +27,19 @@ bin/
 
 ### Mac OS ###
 .DS_Store
+
+### Ngrok ###
+# Không nên lưu file thực thi ngrok trong repo
+ngrok
+ngrok.exe
+
+# Không lưu log và file cấu hình cá nhân
+ngrok.log
+ngrok.yml
+.ngrok2/
+
+### Local Config ###
+# Các file chứa token hoặc cấu hình riêng của máy bạn
+config.properties
+.env
+local.settings.json

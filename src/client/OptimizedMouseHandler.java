@@ -34,6 +34,7 @@ public class OptimizedMouseHandler extends MouseAdapter {
     @Override
     public void mouseMoved(MouseEvent e) {
         long now = System.currentTimeMillis();
+        // Nếu chưa đủ 3ms kể từ lần gửi trước thì BỎ QUA, không gửi.
         if (now - lastMoveTime >= MOVE_THROTTLE_MS) {
             sendMouse(e.getX(), e.getY(), currentButtons);
             lastMoveTime = now;
@@ -86,6 +87,7 @@ public class OptimizedMouseHandler extends MouseAdapter {
 
         int serverX = (int) (x / client.zoomLevel);
         int serverY = (int) (y / client.zoomLevel);
+        // Đẩy lệnh vào hàng đợi (Queue) để gửi bất đồng bộ
         client.inputQueue.offer(() -> {
             synchronized (client.out) {
                 try {
